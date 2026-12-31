@@ -21,10 +21,10 @@ app.use(express.urlencoded({ extended: true }));
 app.use((req, res, next) => { applyBranding(res); next(); });
 app.use(logger.requestLogger);
 
-// Optional API-key protection (only if API_KEY is set in .env)
+// Optional API-key protection (prefer x-api-key header over query string)
 app.use((req, res, next) => {
   if (process.env.API_KEY && req.path.startsWith('/api/')) {
-    const key = req.query.apikey || req.headers['x-api-key'];
+    const key = req.headers['x-api-key'] || req.query.apikey;
     if (key !== process.env.API_KEY) return err(res, 401, 'Invalid API key. Powered by RJ Siyam.');
   }
   next();
@@ -35,12 +35,23 @@ function ok(res, data = {}) {
 }
 function err(res, code, msg) {
   logger.logError(msg, { status: code });
+  if (res.headersSent || res.writableEnded) return;
   return res.status(code).json({ status: false, ...brandObject(), message: msg });
 }
 function getQ(req) {
   return req.query.url || req.query.link || req.body?.url || req.body?.link || '';
 }
-function safeName(s = 'RJ-Siyam') { return String(s).replace(/[^\w\- ]+/g, '').trim().slice(0, 60) || 'RJ-Siyam'; }
+function isValidHttpUrl(value) {
+  try {
+    const parsed = new URL(String(value).trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+function safeName(s = 'RJ-Siyam') {
+  return String(s).replace(/[^\w\- ]+/g, '').trim().slice(0, 60) || 'RJ-Siyam';
+}
 
 // ───────────────────────── Pages ─────────────────────────
 app.use(express.static(path.join(__dirname, 'public')));
@@ -69,7 +80,12 @@ app.get('/api', (req, res) => ok(res, {
 
 app.get('/api/status', (req, res) => ok(res, {
   uptime: Math.floor(process.uptime()) + 's',
-  engine: { youtube: 'yt-dlp + youtubei.js', ai: process.env.GEMINI_API_KEY ? 'Gemini' : process.env.OPENAI_API_KEY ? 'OpenAI' : 'Built-in Free AI', image: 'Flux (Built-in)', voice: 'Edge Neural Sweet Voice' },
+  engine: {
+    youtube: 'yt-dlp + youtubei.js',
+    ai: process.env.GEMINI_API_KEY ? 'Gemini' : process.env.OPENAI_API_KEY ? 'OpenAI' : 'Built-in Free AI',
+    image: 'Flux (Built-in)',
+    voice: 'Edge Neural Sweet Voice',
+  },
   time: new Date().toISOString(),
 }));
 
@@ -77,7 +93,9 @@ app.get('/api/status', (req, res) => ok(res, {
 app.get('/api/youtube/info', async (req, res) => {
   try {
     const url = getQ(req);
-    if (!url) return err(res, 400, 'Please give a YouTube URL. Example: /api/youtube/info?url=https://youtu.be/xxxx');
+    if (!url || !isValidHttpUrl(url)) {
+      return err(res, 400, 'Please give a valid YouTube URL. Example: /api/youtube/info?url=https://youtu.be/xxxx');
+    }
     const info = await yt.getYouTubeInfo(url);
     ok(res, { result: info });
   } catch (e) { err(res, 500, e.message); }
@@ -88,22 +106,23 @@ async function youtubeDownload(req, res, forcedType) {
     const url = getQ(req);
     const type = (forcedType || req.query.type || req.body?.type || 'mp4').toLowerCase();
     const quality = req.query.quality || req.body?.quality;
-    if (!url) return err(res, 400, 'Please give a YouTube URL.');
+    if (!url || !isValidHttpUrl(url)) return err(res, 400, 'Please give a valid YouTube URL.');
     const info = await yt.getYouTubeInfo(url);
     const fmt = yt.pickFormat(info, type, quality);
     if (!fmt) return err(res, 404, 'No downloadable format found for this video.');
     const isAudio = type === 'mp3' || type === 'audio';
     const fileUrl = `${req.protocol}://${req.get('host')}/api/youtube/file?url=${encodeURIComponent(url)}&type=${isAudio ? 'mp3' : 'mp4'}`;
-    // YouTube combined (video+audio) formats are usually low-res. For MP4, the
-    // server file endpoint merges best video+audio up to 1080p — use it as the
-    // main download when the direct combined format is below 720p.
     const useMerged = !isAudio && (!fmt.height || fmt.height < 720);
     ok(res, {
       result: {
-        title: info.title, author: info.author, duration: info.durationText,
-        thumbnail: info.thumbnail, type: isAudio ? 'mp3' : 'mp4',
+        title: info.title,
+        author: info.author,
+        duration: info.durationText,
+        thumbnail: info.thumbnail,
+        type: isAudio ? 'mp3' : 'mp4',
         quality: isAudio ? fmt.quality : (useMerged ? '720p-1080p (merged best)' : fmt.quality),
-        ext: fmt.ext, filesize: fmt.filesizeText,
+        ext: fmt.ext,
+        filesize: fmt.filesizeText,
         downloadUrl: useMerged ? fileUrl : fmt.url,
         directUrl: fmt.url,
         fileUrl,
@@ -125,10 +144,15 @@ app.get('/api/youtube/file', async (req, res) => {
   try {
     const url = getQ(req);
     const type = (req.query.type || 'mp4').toLowerCase();
-    if (!url) return err(res, 400, 'Please give a YouTube URL.');
+    if (!url || !isValidHttpUrl(url)) return err(res, 400, 'Please give a valid YouTube URL.');
     const info = await yt.getYouTubeInfo(url);
-    yt.streamDownload(url, type, info, res, safeName(info.title));
-  } catch (e) { err(res, 500, e.message); }
+    await Promise.resolve(yt.streamDownload(url, type, info, res, safeName(info.title)));
+  } catch (e) {
+    if (!res.headersSent && !res.writableEnded) {
+      return err(res, 500, e.message);
+    }
+    res.destroy();
+  }
 });
 
 app.get('/api/youtube/search', async (req, res) => {
@@ -144,13 +168,18 @@ app.get('/api/youtube/search', async (req, res) => {
 async function socialDownload(req, res) {
   try {
     const url = getQ(req);
-    if (!url) return err(res, 400, 'Please give a link (TikTok / Facebook / Instagram / X ...).');
+    if (!url || !isValidHttpUrl(url)) {
+      return err(res, 400, 'Please give a valid link (TikTok / Facebook / Instagram / X ...).');
+    }
     const info = await yt.getGenericInfo(url);
     const fmt = yt.pickFormat(info, req.query.type || 'mp4');
     ok(res, {
       result: {
-        title: info.title, author: info.author, thumbnail: info.thumbnail,
-        duration: info.durationText, downloadUrl: fmt?.url || info.best.mp4?.url || info.best.audio?.url || null,
+        title: info.title,
+        author: info.author,
+        thumbnail: info.thumbnail,
+        duration: info.durationText,
+        downloadUrl: fmt?.url || info.best.mp4?.url || info.best.audio?.url || null,
         formats: info.formats.slice(0, 30),
       },
     });
@@ -221,6 +250,13 @@ app.get('/api/ai/voice', ttsHandler);
 // 404 + error
 app.use((req, res) => err(res, 404, `Endpoint not found. See ${BRAND.fullName} docs at /`));
 app.use((e, req, res, next) => err(res, 500, e.message || 'Server error'));
+
+process.on('unhandledRejection', (reason) => {
+  logger.logError('unhandledRejection', { reason: String(reason) });
+});
+process.on('uncaughtException', (error) => {
+  logger.logError('uncaughtException', { message: error.message });
+});
 
 // Vercel serverless: export app. Local: listen.
 if (require.main === module) {

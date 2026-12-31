@@ -124,3 +124,21 @@ PORT=3000
 ---
 
 <p align="center"><b>RJ SIYAM</b> • SIYAM ALL API ⚡<br>Created with ❤️ by <b>RJ Siyam</b> • <a href="https://github.com/RJsiyam-xpro/siyam-all-api">github.com/RJsiyam-xpro/siyam-all-api</a></p>
+
+## 📊 API Logs & Configuration
+
+Copy `.env.example` to `.env` and configure only the keys you use. Never commit your real `.env` file.
+
+Every HTTP request is written as one JSON record per line to `logs/api.log`. Failed API responses (4xx/5xx) also create an `application_error` record. Each request record includes timestamp, method, path (query strings are not logged), status, duration, and client IP.
+
+For a persistent deployment, set `LOG_DIR` to a mounted persistent volume; many serverless platforms have ephemeral filesystems, so local log files may disappear after a restart or redeploy. Logs are intentionally not exposed through a public API endpoint.
+
+To require an API key, set `API_KEY` in the hosting environment. Clients can then send either the `x-api-key` HTTP header or the `apikey` query parameter. Prefer the header so the key is not copied into URLs or access logs.
+
+Example:
+```bash
+cp .env.example .env
+npm start
+# inspect logs
+tail -f logs/api.log
+```

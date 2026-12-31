@@ -73,3 +73,23 @@ print(reply["result"]["reply"])
   শুধু আপনার দেওয়া key-ওয়ালা লোকজন ব্যবহার করতে পারবে।
 
 — RJ Siyam ❤️
+
+## 🔐 API Key সেটআপ
+
+হোস্টিংয়ের Environment Variables-এ `API_KEY` সেট করুন। এরপর প্রতিটি `/api/*` request-এ নিচের যেকোনো একটি দিন:
+
+- HTTP header: `x-api-key: আপনার-কী` (এটাই সুপারিশকৃত)
+- অথবা query parameter: `?apikey=আপনার-কী`
+
+নিজের আসল key কখনো GitHub-এ commit করবেন না। `.env.example` শুধু নমুনা; নিজের মেশিনে সেটি কপি করে `.env` বানান।
+
+## 📊 লগ কোথায় দেখবেন?
+
+সার্ভার প্রতিটি request-এর সময়, method, path, status code এবং response time JSON Lines format-এ `logs/api.log`-এ রাখে। 4xx/5xx error-ও আলাদা `application_error` record হিসেবে লেখা হয়।
+
+লোকাল সার্ভারে:
+```bash
+tail -f logs/api.log
+```
+
+Railway/Render/VPS-এ log হারানো ঠেকাতে persistent volume mount করে Environment Variable `LOG_DIR`-এ সেই folder-এর path দিন। Vercel-এর মতো serverless platform-এ local filesystem স্থায়ী নয়; সেখানে host-এর runtime logs ব্যবহার করুন।
